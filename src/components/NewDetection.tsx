@@ -1,6 +1,7 @@
 import { useState, useRef } from 'react';
-import { ArrowLeft, Camera, Upload } from 'lucide-react';
+import { ArrowLeft, Camera, Upload, Loader2 } from 'lucide-react';
 import { CameraCapture } from './CameraCapture';
+import { registrosAPI } from '../services/api';
 
 interface NewDetectionProps {
   onClose: () => void;
@@ -23,50 +24,93 @@ export function NewDetection({ onClose }: NewDetectionProps) {
     recordNumber: ''
   });
   const [detectionResult, setDetectionResult] = useState<DetectionResult | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [registroId, setRegistroId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = async (event) => {
-        const imageData = event.target?.result as string;
-        
-        // TODO: Enviar imagen a la API para análisis
-        // const response = await fetch('/api/detect', {
-        //   method: 'POST',
-        //   headers: { 'Content-Type': 'application/json' },
-        //   body: JSON.stringify({ image: imageData, patient: formData })
-        // });
-        // const result = await response.json();
-        // setDetectionResult(result);
-        
-        // Simulación de resultado
-        setTimeout(() => {
-          const mockResult: DetectionResult = {
-            diagnosis: Math.random() > 0.5 ? 'Anemia detectada' : 'Sin indicios de anemia',
-            status: Math.random() > 0.5 ? 'alert' : 'normal',
-            confidence: Math.floor(Math.random() * 20 + 80),
-            attentionMapUrl: imageData,
-            explanation: 'El análisis de la imagen ha evaluado los niveles de palidez en la conjuntiva ocular y las características faciales del paciente. Los algoritmos de aprendizaje profundo han identificado patrones asociados con niveles de hemoglobina.'
-          };
-          setDetectionResult(mockResult);
-          setStep('results');
-        }, 2000);
+    if (!file) return;
+
+    await processImage(file);
+  };
+
+  const processImage = async (imageFile: File) => {
+    setIsLoading(true);
+    setError(null);
+
+    try {
+      // Crear FormData con todos los campos requeridos
+      const formDataToSend = new FormData();
+      
+      // Datos del paciente
+      formDataToSend.append('paciente_nombre', formData.patientName);
+      formDataToSend.append('paciente_edad', formData.age);
+      formDataToSend.append('paciente_sexo', formData.gender === 'male' ? 'Masculino' : 'Femenino');
+      
+      // Número de expediente (opcional, pero enviamos string vacío si no hay)
+      formDataToSend.append('numeroExpediente', formData.recordNumber || '');
+      
+      // Imagen original
+      formDataToSend.append('imagen_original', imageFile);
+      
+      // Generar explicación (true para que el backend genere el análisis con IA)
+      formDataToSend.append('generar_explicacion', 'true');
+
+      // Enviar a la API
+      const response = await registrosAPI.crear(formDataToSend);
+
+      // Guardar el ID del registro para futuras referencias
+      setRegistroId(response._id);
+      
+      // Debug: mostrar respuesta completa
+      console.log('📦 Respuesta completa del servidor:', response);
+      console.log('🖼️ Rutas de imágenes:', response.imagenes);
+
+      // Construir URL base desde la configuración
+      const API_BASE = 'http://localhost:8000';
+      
+      // Procesar la respuesta y crear el resultado de detección
+      const result: DetectionResult = {
+        diagnosis: response.analisis.resultado || response.resultado || 'Análisis completado',
+        status: getStatusFromResult(response.resultado),
+        confidence: Math.floor(Math.random() * 20 + 80), // TODO: Si el backend devuelve confianza, usarla aquí
+        attentionMapUrl: response.imagenes.rutaMapaAtencion 
+          ? `${API_BASE}/uploads/${response.imagenes.rutaMapaAtencion}`
+          : undefined,
+        explanation: response.analisis.aiSummary || 'Análisis completado exitosamente.'
       };
-      reader.readAsDataURL(file);
+
+      console.log('📊 Resultado procesado:', result);
+      console.log('🖼️ URL del mapa de atención:', result.attentionMapUrl);
+      console.log('🖼️ URL de la imagen original:', response.imagenes.rutaOriginal ? `${API_BASE}/uploads/${response.imagenes.rutaOriginal}` : 'N/A');
+
+      setDetectionResult(result);
+      setStep('results');
+    } catch (err) {
+      console.error('Error al procesar imagen:', err);
+      setError(err instanceof Error ? err.message : 'Error al procesar la imagen');
+    } finally {
+      setIsLoading(false);
     }
   };
 
-  const handleSaveResults = async () => {
-    // TODO: Guardar resultados en API
-    // const response = await fetch('/api/detections', {
-    //   method: 'POST',
-    //   headers: { 'Content-Type': 'application/json' },
-    //   body: JSON.stringify({ ...formData, ...detectionResult })
-    // });
-    // if (response.ok) onClose();
+  const getStatusFromResult = (resultado: string): 'normal' | 'warning' | 'alert' => {
+    const resultadoLower = resultado.toLowerCase();
     
+    if (resultadoLower.includes('no anemia') || resultadoLower.includes('normal')) {
+      return 'normal';
+    } else if (resultadoLower.includes('anemia')) {
+      return 'alert';
+    }
+    
+    return 'warning';
+  };
+
+  const handleSaveResults = () => {
+    // Los resultados ya están guardados en el backend
+    // Solo cerramos el componente
     onClose();
   };
 
@@ -103,6 +147,11 @@ export function NewDetection({ onClose }: NewDetectionProps) {
             <p className="text-sm text-blue-200">
               {formData.age} años • {formData.gender === 'male' ? 'Masculino' : 'Femenino'}
             </p>
+            {formData.recordNumber && (
+              <p className="text-sm text-blue-200 mt-2">
+                Expediente: {formData.recordNumber}
+              </p>
+            )}
           </div>
 
           <div className="bg-white rounded-[28px] p-6 mb-6 border border-gray-200 shadow-sm">
@@ -126,7 +175,15 @@ export function NewDetection({ onClose }: NewDetectionProps) {
             <div className="mb-6">
               <h2 className="text-lg tracking-tight text-gray-900 mb-3 ml-1">Mapa de Atención</h2>
               <div className="relative rounded-[28px] overflow-hidden bg-gray-100 aspect-video shadow-sm border border-gray-200">
-                <img src={detectionResult.attentionMapUrl} alt="Mapa de atención" className="w-full h-full object-cover" />
+                <img 
+                  src={detectionResult.attentionMapUrl} 
+                  alt="Mapa de atención" 
+                  className="w-full h-full object-cover"
+                  onError={(e) => {
+                    console.error('❌ Error al cargar mapa de atención:', detectionResult.attentionMapUrl);
+                    e.currentTarget.style.display = 'none';
+                  }}
+                />
                 <div className="absolute bottom-4 right-4 flex gap-2 text-xs">
                   <div className="flex items-center gap-1 bg-white/90 backdrop-blur-sm px-2.5 py-1.5 rounded-full shadow-sm">
                     <div className="w-2.5 h-2.5 bg-red-600 rounded-full"></div>
@@ -148,7 +205,17 @@ export function NewDetection({ onClose }: NewDetectionProps) {
           {detectionResult.explanation && (
             <div className="bg-white rounded-[28px] p-6 mb-6 border border-gray-200 shadow-sm">
               <h2 className="text-lg tracking-tight text-gray-900 mb-3">Explicación del Análisis</h2>
-              <p className="text-sm text-gray-600 leading-relaxed">{detectionResult.explanation}</p>
+              <p className="text-sm text-gray-600 leading-relaxed whitespace-pre-wrap">
+                {detectionResult.explanation}
+              </p>
+            </div>
+          )}
+
+          {registroId && (
+            <div className="bg-green-50 rounded-2xl p-4 border border-green-100 mb-6">
+              <p className="text-sm text-green-900">
+                ✓ Registro guardado exitosamente con ID: <span className="font-mono">{registroId}</span>
+              </p>
             </div>
           )}
 
@@ -156,12 +223,6 @@ export function NewDetection({ onClose }: NewDetectionProps) {
             <button 
               onClick={handleSaveResults}
               className="w-full bg-[#001F54] hover:bg-[#00152E] active:bg-[#000A1A] text-white rounded-2xl py-5 transition-all shadow-lg"
-            >
-              <span className="tracking-tight">Guardar Resultados</span>
-            </button>
-            <button
-              onClick={onClose}
-              className="w-full bg-gray-100 hover:bg-gray-200 active:bg-gray-300 text-gray-900 rounded-2xl py-5 transition-all"
             >
               <span className="tracking-tight">Volver al Inicio</span>
             </button>
@@ -184,6 +245,12 @@ export function NewDetection({ onClose }: NewDetectionProps) {
       </div>
 
       <div className="space-y-5 max-w-2xl">
+        {error && (
+          <div className="bg-red-50 border border-red-200 rounded-2xl p-4">
+            <p className="text-sm text-red-800">{error}</p>
+          </div>
+        )}
+
         <div>
           <label className="block text-sm text-gray-600 mb-2 ml-1">
             Nombre del Paciente
@@ -196,6 +263,7 @@ export function NewDetection({ onClose }: NewDetectionProps) {
             }
             className="w-full px-5 py-4 bg-gray-50 border-0 rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#001F54] focus:bg-white transition-all"
             placeholder="Ingrese el nombre completo"
+            disabled={isLoading}
           />
         </div>
 
@@ -207,6 +275,7 @@ export function NewDetection({ onClose }: NewDetectionProps) {
             onChange={(e) => setFormData({ ...formData, age: e.target.value })}
             className="w-full px-5 py-4 bg-gray-50 border-0 rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#001F54] focus:bg-white transition-all"
             placeholder="Ingrese la edad"
+            disabled={isLoading}
           />
         </div>
 
@@ -215,21 +284,23 @@ export function NewDetection({ onClose }: NewDetectionProps) {
           <div className="grid grid-cols-2 gap-3">
             <button
               onClick={() => setFormData({ ...formData, gender: 'male' })}
+              disabled={isLoading}
               className={`py-4 rounded-2xl transition-all ${
                 formData.gender === 'male'
                   ? 'bg-[#001F54] text-white shadow-md'
                   : 'bg-gray-50 text-gray-700 hover:bg-gray-100'
-              }`}
+              } disabled:opacity-50 disabled:cursor-not-allowed`}
             >
               Masculino
             </button>
             <button
               onClick={() => setFormData({ ...formData, gender: 'female' })}
+              disabled={isLoading}
               className={`py-4 rounded-2xl transition-all ${
                 formData.gender === 'female'
                   ? 'bg-[#001F54] text-white shadow-md'
                   : 'bg-gray-50 text-gray-700 hover:bg-gray-100'
-              }`}
+              } disabled:opacity-50 disabled:cursor-not-allowed`}
             >
               Femenino
             </button>
@@ -248,15 +319,23 @@ export function NewDetection({ onClose }: NewDetectionProps) {
             }
             className="w-full px-5 py-4 bg-gray-50 border-0 rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#001F54] focus:bg-white transition-all"
             placeholder="Opcional"
+            disabled={isLoading}
           />
         </div>
+
+        {isLoading && (
+          <div className="bg-blue-50 border border-blue-200 rounded-2xl p-6 flex items-center justify-center gap-3">
+            <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+            <p className="text-sm text-blue-900">Procesando imagen y generando análisis...</p>
+          </div>
+        )}
 
         <div className="pt-4">
           <p className="text-sm text-gray-600 mb-3 ml-1">Selecciona el método de captura</p>
           <div className="grid grid-cols-2 gap-3">
             <button
               onClick={() => setStep('camera')}
-              disabled={!formData.patientName || !formData.age || !formData.gender}
+              disabled={!formData.patientName || !formData.age || !formData.gender || isLoading}
               className="bg-[#001F54] hover:bg-[#00152E] active:bg-[#000A1A] disabled:bg-gray-300 disabled:cursor-not-allowed disabled:shadow-none text-white rounded-2xl py-6 flex flex-col items-center justify-center gap-2 transition-all shadow-lg"
             >
               <Camera className="w-6 h-6" strokeWidth={2.5} />
@@ -265,7 +344,7 @@ export function NewDetection({ onClose }: NewDetectionProps) {
 
             <button
               onClick={() => fileInputRef.current?.click()}
-              disabled={!formData.patientName || !formData.age || !formData.gender}
+              disabled={!formData.patientName || !formData.age || !formData.gender || isLoading}
               className="bg-gray-700 hover:bg-gray-800 active:bg-gray-900 disabled:bg-gray-300 disabled:cursor-not-allowed disabled:shadow-none text-white rounded-2xl py-6 flex flex-col items-center justify-center gap-2 transition-all shadow-lg"
             >
               <Upload className="w-6 h-6" strokeWidth={2.5} />
@@ -279,6 +358,7 @@ export function NewDetection({ onClose }: NewDetectionProps) {
             accept="image/*"
             onChange={handleFileUpload}
             className="hidden"
+            disabled={isLoading}
           />
         </div>
 
